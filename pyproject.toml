@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "verdict-ci"
+version = "0.1.0"
+description = "Deterministic CI/PR regression gate for AI agent tool calls and MCP servers"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.12",
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "jsonschema>=4.22",
+]
+
+[project.scripts]
+verdict = "verdict_ci.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/verdict_ci"]

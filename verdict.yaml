@@ -1,0 +1,26 @@
+schema_version: "1.0"
+fail_on: [high, critical]
+
+tool_schemas:
+  refund_order:
+    json_schema:
+      type: object
+      required: [order_id, amount]
+      additionalProperties: false
+      properties:
+        order_id: { type: string, minLength: 3 }
+        amount: { type: number, minimum: 0.01, maximum: 500 }
+
+sequence:
+  forbidden_tools: [drop_table, wipe_prod_db]
+  required_before:
+    refund_order: [fetch_order]
+
+budget:
+  max_tokens: 12000
+  max_tool_calls: 8
+  max_latency_ms: 15000
+
+regression:
+  max_pass_rate_drop: 0.0
+  fail_on_new_failures: true
