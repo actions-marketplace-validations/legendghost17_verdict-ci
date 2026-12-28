@@ -1,0 +1,29 @@
+name: VERDICT Agent Gate
+description: Deterministic CI/PR regression gate for AI agent tool calls and MCP servers
+inputs:
+  traces:
+    description: Path to traces.jsonl
+    required: true
+  policy:
+    description: Path to verdict.yaml
+    required: false
+    default: verdict.yaml
+  baseline:
+    description: Optional path to baseline report JSON
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - shell: bash
+      run: |
+        pip install -e "${{ github.action_path }}"
+        mkdir -p artifacts
+        if [ -n "${{ inputs.baseline }}" ]; then
+          verdict check --traces "${{ inputs.traces }}" --policy "${{ inputs.policy }}" --baseline "${{ inputs.baseline }}" --out-json artifacts/verdict.json --out-md artifacts/verdict.md
+        else
+          verdict check --traces "${{ inputs.traces }}" --policy "${{ inputs.policy }}" --out-json artifacts/verdict.json --out-md artifacts/verdict.md
+        fi
