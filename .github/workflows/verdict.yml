@@ -13,3 +13,9 @@ jobs:
       - run: pip install -e . pytest
       - run: pytest -q
       - run: verdict check --traces examples/clean_traces.jsonl --policy verdict.yaml --out-json artifacts/verdict.json --out-md artifacts/verdict.md
+      - name: Publish Gate Summary
+        if: always()
+        run: |
+          if [ -f artifacts/verdict.md ]; then
+            cat artifacts/verdict.md >> "$GITHUB_STEP_SUMMARY"
+          fi
