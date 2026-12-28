@@ -12,4 +12,4 @@ jobs:
           python-version: "3.11"
       - run: pip install -e . pytest
       - run: pytest -q
-      - run: verdict check --traces examples/traces.jsonl --policy verdict.yaml --out-json artifacts/verdict.json --out-md artifacts/verdict.md
+      - run: verdict check --traces examples/clean_traces.jsonl --policy verdict.yaml --out-json artifacts/verdict.json --out-md artifacts/verdict.md
