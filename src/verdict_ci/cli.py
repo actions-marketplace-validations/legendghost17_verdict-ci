@@ -9,7 +9,7 @@ from verdict_ci.engine import run_evaluation
 from verdict_ci.exit_codes import ExitCode
 from verdict_ci.loader import load_policy, load_report, load_traces
 from verdict_ci.reporters.markdown_reporter import render_markdown
-
+from verdict_ci.adapters import convert_jsonl
 app = typer.Typer(no_args_is_help=True)
 
 
@@ -47,3 +47,15 @@ def check(
 
     typer.echo(md)
     raise typer.Exit(code=int(ExitCode.PASS if report.passed else ExitCode.GATE_FAILED))
+@app.command("ingest")
+def ingest(
+    source: Path = typer.Option(..., "--source", exists=True, dir_okay=False),
+    out: Path = typer.Option(..., "--out"),
+) -> None:
+    """Normalize raw MCP JSON-RPC or agent tool-call logs into VERDICT traces.jsonl."""
+    try:
+        count = convert_jsonl(source, out)
+    except (ValueError, OSError) as exc:
+        typer.echo(f"Ingest error: {exc}", err=True)
+        raise typer.Exit(code=int(ExitCode.CONFIG_OR_IO_ERROR))
+    typer.echo(f"Normalized {count} trace(s) -> {out}")

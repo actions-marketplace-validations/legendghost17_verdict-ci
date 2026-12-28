@@ -1,5 +1,7 @@
 name: VERDICT Agent Gate
-on: [pull_request]
+on:
+  pull_request:
+  workflow_dispatch:
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -8,5 +10,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -e .
+      - run: pip install -e . pytest
+      - run: pytest -q
       - run: verdict check --traces examples/traces.jsonl --policy verdict.yaml --out-json artifacts/verdict.json --out-md artifacts/verdict.md
