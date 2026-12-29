@@ -2,8 +2,7 @@
 
 Catch broken tool schemas, unauthorized tool sequences, secret/PII leaks, budget spikes, and prompt regressions **before** merging PRs—with zero LLM/GPU calls in CI.
 
-## Quickstart
+## Install
 
 ```bash
-pip install -e .
-verdict check --traces examples/traces.jsonl --policy verdict.yaml
+pip install verdict-ci
