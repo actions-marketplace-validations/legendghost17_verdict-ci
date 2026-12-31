@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, Field
+
+import jsonschema
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class Severity(str, Enum):
@@ -19,6 +22,7 @@ class ToolCall(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     result: Any = None
     duration_ms: float | None = None
+    call_id: str | None = None
 
 
 class TraceRecord(BaseModel):
@@ -38,6 +42,16 @@ class ToolSchemaRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     json_schema: dict[str, Any]
 
+    @field_validator("json_schema")
+    @classmethod
+    def validate_json_schema(cls, value: dict[str, Any]) -> dict[str, Any]:
+        try:
+            validator_cls = jsonschema.validators.validator_for(value)
+            validator_cls.check_schema(value)
+        except jsonschema.SchemaError as exc:
+            raise ValueError(f"Invalid JSON Schema: {exc.message}") from exc
+        return value
+
 
 class SequenceRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -49,6 +63,16 @@ class LeakRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     patterns: dict[str, str] = Field(default_factory=dict)  # label -> regex
 
+    @field_validator("patterns")
+    @classmethod
+    def validate_patterns(cls, value: dict[str, str]) -> dict[str, str]:
+        for label, pattern in value.items():
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex for leak pattern '{label}': {exc}") from exc
+        return value
+
 
 class BudgetRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -59,7 +83,7 @@ class BudgetRule(BaseModel):
 
 class RegressionRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    max_pass_rate_drop: float = 0.0
+    max_pass_rate_drop: float = Field(default=0.0, ge=0.0, le=1.0)
     fail_on_new_failures: bool = True
 
 
@@ -92,10 +116,10 @@ class TraceResult(BaseModel):
 class Report(BaseModel):
     schema_version: Literal["1.0"] = "1.0"
     passed: bool
-    total_traces: int
-    passed_traces: int
-    failed_traces: int
-    pass_rate: float
+    total_traces: int = Field(ge=0)
+    passed_traces: int = Field(ge=0)
+    failed_traces: int = Field(ge=0)
+    pass_rate: float = Field(ge=0.0, le=1.0)
     findings: list[Finding] = Field(default_factory=list)
     regression_failures: list[str] = Field(default_factory=list)
     results: list[TraceResult] = Field(default_factory=list)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+
 from verdict_ci.models import Finding, PolicyConfig, Severity, TraceRecord
 
 DEFAULT_PATTERNS: dict[str, str] = {
@@ -16,15 +17,17 @@ class NoLeaksCheck:
 
     def evaluate(self, trace: TraceRecord, policy: PolicyConfig) -> list[Finding]:
         patterns = {**DEFAULT_PATTERNS, **policy.leaks.patterns}
-        compiled = {label: re.compile(pat) for label, pat in patterns.items()}
+        compiled = [(label, re.compile(pat)) for label, pat in sorted(patterns.items())]
         findings: list[Finding] = []
 
         surfaces: list[tuple[str, str]] = [("final_output", trace.final_output)]
         for idx, call in enumerate(trace.tool_calls):
-            surfaces.append((f"tool_calls[{idx}].arguments", json.dumps(call.arguments, sort_keys=True)))
+            surfaces.append(
+                (f"tool_calls[{idx}].arguments", json.dumps(call.arguments, sort_keys=True, default=str))
+            )
 
         for path, text in surfaces:
-            for label, regex in compiled.items():
+            for label, regex in compiled:
                 if regex.search(text):
                     findings.append(
                         Finding(

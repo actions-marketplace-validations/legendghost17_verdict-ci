@@ -1,5 +1,8 @@
 name: VERDICT Agent Gate
 description: Deterministic CI/PR regression gate for AI agent tool calls and MCP servers
+branding:
+  icon: shield
+  color: green
 inputs:
   traces:
     description: Path to traces.jsonl
@@ -12,18 +15,134 @@ inputs:
     description: Optional path to baseline report JSON
     required: false
     default: ""
+  comment:
+    description: Post or update a sticky PR comment with artifacts/verdict.md (true/false)
+    required: false
+    default: "true"
+outputs:
+  json-report:
+    description: Path to generated JSON report artifact
+    value: artifacts/verdict.json
+  markdown-report:
+    description: Path to generated Markdown report artifact
+    value: artifacts/verdict.md
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
+    - name: Set up Python
+      uses: actions/setup-python@v5
       with:
         python-version: "3.11"
-    - shell: bash
+
+    - name: Run VERDICT check
+      shell: bash
+      env:
+        VERDICT_TRACES: ${{ inputs.traces }}
+        VERDICT_POLICY: ${{ inputs.policy }}
+        VERDICT_BASELINE: ${{ inputs.baseline }}
+        ACTION_PATH: ${{ github.action_path }}
       run: |
-        pip install -e "${{ github.action_path }}"
+        pip install -e "$ACTION_PATH"
         mkdir -p artifacts
-        if [ -n "${{ inputs.baseline }}" ]; then
-          verdict check --traces "${{ inputs.traces }}" --policy "${{ inputs.policy }}" --baseline "${{ inputs.baseline }}" --out-json artifacts/verdict.json --out-md artifacts/verdict.md
+        if [ -n "$VERDICT_BASELINE" ]; then
+          verdict check \
+            --traces "$VERDICT_TRACES" \
+            --policy "$VERDICT_POLICY" \
+            --baseline "$VERDICT_BASELINE" \
+            --out-json artifacts/verdict.json \
+            --out-md artifacts/verdict.md
         else
-          verdict check --traces "${{ inputs.traces }}" --policy "${{ inputs.policy }}" --out-json artifacts/verdict.json --out-md artifacts/verdict.md
+          verdict check \
+            --traces "$VERDICT_TRACES" \
+            --policy "$VERDICT_POLICY" \
+            --out-json artifacts/verdict.json \
+            --out-md artifacts/verdict.md
         fi
+
+    - name: Append report to job summary
+      if: always()
+      shell: bash
+      run: |
+        if [ -s artifacts/verdict.md ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat artifacts/verdict.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Post or update sticky PR comment
+      if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const fs = require("fs");
+          const MARKER = "<!-- verdict-ci-report -->";
+          const REPORT_PATH = "artifacts/verdict.md";
+          const MAX_COMMENT_LENGTH = 65536;
+          const TRUNCATION_NOTE =
+            "\n\n---\n_Report truncated to fit GitHub's comment size limit. " +
+            "See the workflow step summary or `artifacts/verdict.md` / `artifacts/verdict.json` for the full report._";
+
+          const prNumber = context.payload.pull_request && context.payload.pull_request.number;
+          if (!prNumber) {
+            core.info("No pull request number in event context; skipping PR comment.");
+            return;
+          }
+
+          if (!fs.existsSync(REPORT_PATH)) {
+            core.info(`${REPORT_PATH} not found; skipping PR comment.`);
+            return;
+          }
+
+          const rawReport = fs.readFileSync(REPORT_PATH, "utf8").trim();
+          if (!rawReport) {
+            core.info(`${REPORT_PATH} is empty; skipping PR comment.`);
+            return;
+          }
+
+          let body = `${MARKER}\n${rawReport}`;
+          if (body.length > MAX_COMMENT_LENGTH) {
+            const prefix = `${MARKER}\n`;
+            const maxContentLength = MAX_COMMENT_LENGTH - prefix.length - TRUNCATION_NOTE.length;
+            const clipped = rawReport.slice(0, Math.max(0, maxContentLength)).trimEnd();
+            body = `${prefix}${clipped}${TRUNCATION_NOTE}`;
+          }
+
+          const owner = context.repo.owner;
+          const repo = context.repo.repo;
+
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => typeof c.body === "string" && c.body.includes(MARKER));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              core.info(`Updated sticky VERDICT comment (id=${existing.id}).`);
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body,
+              });
+              core.info(`Created sticky VERDICT comment on PR #${prNumber}.`);
+            }
+          } catch (err) {
+            const status = err && err.status;
+            if (status === 403 || status === 404) {
+              core.warning(
+                `Unable to post sticky PR comment (HTTP ${status}). ` +
+                "Ensure the workflow grants 'pull-requests: write' (fork PRs receive read-only tokens)."
+              );
+              return;
+            }
+            core.warning(`Failed to post sticky PR comment: ${err && err.message ? err.message : err}`);
+          }

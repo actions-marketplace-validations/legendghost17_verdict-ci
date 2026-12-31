@@ -1,18 +1,11 @@
 from __future__ import annotations
 
 from verdict_ci.checks.base import Check
-from verdict_ci.checks.budget_cap import BudgetCapCheck
-from verdict_ci.checks.no_leaks import NoLeaksCheck
-from verdict_ci.checks.schema_valid import SchemaValidCheck
-from verdict_ci.checks.tool_sequence import ToolSequenceCheck
 from verdict_ci.models import Finding, PolicyConfig, Report, TraceRecord, TraceResult
+from verdict_ci.registry import get_default_checks
 
-DEFAULT_CHECKS: list[Check] = [
-    SchemaValidCheck(),
-    ToolSequenceCheck(),
-    NoLeaksCheck(),
-    BudgetCapCheck(),
-]
+DEFAULT_CHECKS: list[Check] = get_default_checks()
+_FLOAT_EPS = 1e-12
 
 
 def run_evaluation(
@@ -21,7 +14,7 @@ def run_evaluation(
     baseline: Report | None = None,
     checks: list[Check] | None = None,
 ) -> Report:
-    active_checks = checks if checks is not None else DEFAULT_CHECKS
+    active_checks = checks if checks is not None else get_default_checks()
     blocking = set(policy.fail_on)
 
     results: list[TraceResult] = []
@@ -48,19 +41,19 @@ def run_evaluation(
 
     if baseline is not None:
         drop = baseline.pass_rate - pass_rate
-        if drop > policy.regression.max_pass_rate_drop:
+        if drop > policy.regression.max_pass_rate_drop + _FLOAT_EPS:
             regression_failures.append(
                 f"Pass rate dropped from {baseline.pass_rate:.1%} to {pass_rate:.1%} "
                 f"(allowed drop: {policy.regression.max_pass_rate_drop:.1%})"
             )
         if policy.regression.fail_on_new_failures:
             baseline_failed = {r.trace_id for r in baseline.results if not r.passed}
-            newly_failed = [
-                r.trace_id for r in results if not r.passed and r.trace_id not in baseline_failed
-            ]
+            newly_failed = sorted(
+                {r.trace_id for r in results if not r.passed and r.trace_id not in baseline_failed}
+            )
             if newly_failed:
                 regression_failures.append(
-                    f"New failing traces vs baseline: {', '.join(sorted(newly_failed))}"
+                    f"New failing traces vs baseline: {', '.join(newly_failed)}"
                 )
 
     overall_passed = (passed_count == total) and not regression_failures

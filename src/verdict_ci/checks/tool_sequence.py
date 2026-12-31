@@ -9,10 +9,13 @@ class ToolSequenceCheck:
     def evaluate(self, trace: TraceRecord, policy: PolicyConfig) -> list[Finding]:
         findings: list[Finding] = []
         names = [c.name for c in trace.tool_calls]
-        first_index = {name: i for i, name in enumerate(names)}
+        first_index: dict[str, int] = {}
+        for i, name in enumerate(names):
+            first_index.setdefault(name, i)
 
+        forbidden = set(policy.sequence.forbidden_tools)
         for idx, name in enumerate(names):
-            if name in policy.sequence.forbidden_tools:
+            if name in forbidden:
                 findings.append(
                     Finding(
                         trace_id=trace.trace_id,
@@ -23,7 +26,7 @@ class ToolSequenceCheck:
                     )
                 )
 
-        for target, prereqs in policy.sequence.required_before.items():
+        for target, prereqs in sorted(policy.sequence.required_before.items()):
             if target not in first_index:
                 continue
             target_idx = first_index[target]
