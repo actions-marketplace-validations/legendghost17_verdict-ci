@@ -85,6 +85,10 @@ class RegressionRule(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_pass_rate_drop: float = Field(default=0.0, ge=0.0, le=1.0)
     fail_on_new_failures: bool = True
+    max_token_drift_pct: float | None = Field(default=None, ge=0.0)
+    max_latency_drift_pct: float | None = Field(default=None, ge=0.0)
+    max_tool_call_drift_pct: float | None = Field(default=None, ge=0.0)
+    fail_on_sequence_drift: bool = False
 
 
 class PolicyConfig(BaseModel):
@@ -110,7 +114,21 @@ class Finding(BaseModel):
 class TraceResult(BaseModel):
     trace_id: str
     passed: bool
+    tool_call_count: int = Field(default=0, ge=0)
+    tokens_total: int = Field(default=0, ge=0)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    tool_sequence: list[str] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
+
+
+class DriftMetric(BaseModel):
+    metric: str
+    baseline: float
+    current: float
+    delta: float
+    delta_pct: float | None = None
+    threshold_pct: float | None = None
+    regressed: bool = False
 
 
 class Report(BaseModel):
@@ -120,6 +138,11 @@ class Report(BaseModel):
     passed_traces: int = Field(ge=0)
     failed_traces: int = Field(ge=0)
     pass_rate: float = Field(ge=0.0, le=1.0)
+    total_tool_calls: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    total_latency_ms: float | None = Field(default=None, ge=0.0)
+    tool_sequence_signature: str | None = None
+    drift_metrics: list[DriftMetric] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     regression_failures: list[str] = Field(default_factory=list)
     results: list[TraceResult] = Field(default_factory=list)

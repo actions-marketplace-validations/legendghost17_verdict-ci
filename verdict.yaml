@@ -24,3 +24,7 @@ budget:
 regression:
   max_pass_rate_drop: 0.0
   fail_on_new_failures: true
+  max_token_drift_pct: 25.0
+  max_latency_drift_pct: 50.0
+  max_tool_call_drift_pct: 25.0
+  fail_on_sequence_drift: false

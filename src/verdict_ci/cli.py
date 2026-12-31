@@ -28,10 +28,16 @@ def check(
     traces: Path = typer.Option(..., "--traces", exists=True, dir_okay=False),
     policy: Path = typer.Option(Path("verdict.yaml"), "--policy", exists=True, dir_okay=False),
     baseline: Path | None = typer.Option(None, "--baseline", exists=True, dir_okay=False),
+    update_baseline: Path | None = typer.Option(
+        None,
+        "--update-baseline",
+        dir_okay=False,
+        help="Write golden baseline report JSON (deterministic sorted keys) to this path.",
+    ),
     out_json: Path | None = typer.Option(None, "--out-json"),
     out_md: Path | None = typer.Option(None, "--out-md"),
 ) -> None:
-    """Evaluate agent traces against a VERDICT policy and optional baseline report."""
+    """Evaluate agent traces against a VERDICT policy and optional golden baseline."""
     try:
         cfg = load_policy(policy)
         records = load_traces(traces)
@@ -41,9 +47,19 @@ def check(
         typer.echo(f"Config/trace error: {exc}", err=True)
         raise typer.Exit(code=int(ExitCode.CONFIG_OR_IO_ERROR))
 
+    rendered_json = render_json(report, indent=2) + "\n"
+
+    if update_baseline:
+        try:
+            update_baseline.parent.mkdir(parents=True, exist_ok=True)
+            update_baseline.write_text(rendered_json, encoding="utf-8")
+        except OSError as exc:
+            typer.echo(f"Baseline write error: {exc}", err=True)
+            raise typer.Exit(code=int(ExitCode.CONFIG_OR_IO_ERROR))
+
     if out_json:
         out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(render_json(report, indent=2) + "\n", encoding="utf-8")
+        out_json.write_text(rendered_json, encoding="utf-8")
 
     md = render_markdown(report)
     if out_md:
@@ -61,7 +77,7 @@ def ingest(
     fmt: str = typer.Option(
         "auto",
         "--format",
-        help="Input log format: auto, mcp, openai, or langgraph.",
+        help="Input log format: auto, mcp, openai, langgraph, anthropic, or otel.",
     ),
     strict: bool = typer.Option(
         False,
@@ -69,7 +85,7 @@ def ingest(
         help="Fail with exit code 2 on the first malformed JSONL line.",
     ),
 ) -> None:
-    """Normalize raw MCP JSON-RPC, OpenAI, or LangGraph logs into VERDICT traces.jsonl."""
+    """Normalize raw MCP, OpenAI, LangGraph, Anthropic, or OpenTelemetry logs into VERDICT traces.jsonl."""
     try:
         result = convert_jsonl_with_report(source, out, fmt=fmt, strict=strict)
     except (ValidationError, ValueError, OSError) as exc:

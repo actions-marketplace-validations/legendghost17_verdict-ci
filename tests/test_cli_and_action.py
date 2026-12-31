@@ -192,3 +192,150 @@ def test_action_yml_and_workflow_are_valid():
     workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "verdict.yml").read_text(encoding="utf-8"))
     assert workflow["permissions"]["contents"] == "read"
     assert workflow["permissions"]["pull-requests"] == "write"
+
+
+def test_cli_update_baseline_and_drift_gate(tmp_path: Path):
+    base_file = tmp_path / "golden" / "verdict.json"
+    policy_file = tmp_path / "policy.yaml"
+    policy_file.write_text(
+        "\n".join(
+            [
+                'schema_version: "1.0"',
+                "regression:",
+                "  max_token_drift_pct: 10.0",
+                "  max_latency_drift_pct: 10.0",
+                "  max_tool_call_drift_pct: 0.0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    good_traces = tmp_path / "good.jsonl"
+    good_traces.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "trace_id": "t1",
+                "tool_calls": [{"name": "fetch_order", "arguments": {"order_id": "123"}}],
+                "tokens_total": 100,
+                "latency_ms": 100.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    r_init = runner.invoke(
+        app,
+        [
+            "check",
+            "--traces",
+            str(good_traces),
+            "--policy",
+            str(policy_file),
+            "--update-baseline",
+            str(base_file),
+        ],
+    )
+    assert r_init.exit_code == 0
+    assert base_file.exists()
+    base_data = json.loads(base_file.read_text(encoding="utf-8"))
+    assert base_data["total_tokens"] == 100
+    assert base_data["total_tool_calls"] == 1
+    assert base_data["tool_sequence_signature"]
+
+    # Drifted run must fail with exit code 1 and show drift table
+    drifted_traces = tmp_path / "drifted.jsonl"
+    drifted_traces.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "trace_id": "t1",
+                "tool_calls": [{"name": "fetch_order", "arguments": {"order_id": "123"}}],
+                "tokens_total": 200,
+                "latency_ms": 105.0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r_drift = runner.invoke(
+        app,
+        [
+            "check",
+            "--traces",
+            str(drifted_traces),
+            "--policy",
+            str(policy_file),
+            "--baseline",
+            str(base_file),
+        ],
+    )
+    assert r_drift.exit_code == 1
+    assert "### Baseline Drift" in r_drift.output
+    assert "Total tokens drifted" in r_drift.output
+
+    # Missing baseline exits cleanly with code 2
+    r_missing = runner.invoke(
+        app,
+        [
+            "check",
+            "--traces",
+            str(good_traces),
+            "--policy",
+            str(policy_file),
+            "--baseline",
+            str(tmp_path / "missing.json"),
+        ],
+    )
+    assert r_missing.exit_code == 2
+
+
+def test_cli_ingest_anthropic_and_otel(tmp_path: Path):
+    src = tmp_path / "raw_v3.jsonl"
+    out = tmp_path / "out_v3.jsonl"
+    src.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "id": "msg_1",
+                        "stop_reason": "tool_use",
+                        "content": [{"type": "tool_use", "id": "tu1", "name": "ping", "input": {"k": "v"}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "traceId": "abc",
+                        "spanId": "s1",
+                        "attributes": {"gen_ai.tool.name": "pong", "gen_ai.tool.call.arguments": '{"n":1}'},
+                    }
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    res = runner.invoke(app, ["ingest", "--source", str(src), "--out", str(out), "--format", "auto"])
+    assert res.exit_code == 0
+    assert "Normalized 2 trace(s)" in res.output
+
+
+def test_publish_workflow_funding_and_issue_templates_valid():
+    funding = yaml.safe_load((REPO_ROOT / ".github" / "FUNDING.yml").read_text(encoding="utf-8"))
+    assert funding["github"] == ["legendghost17"]
+
+    pub = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "publish.yml").read_text(encoding="utf-8"))
+    on_cfg = pub.get("on") or pub.get(True)
+    assert on_cfg["push"]["tags"] == ["v*"]
+    publish_job = pub["jobs"]["publish"]
+    assert publish_job["permissions"]["id-token"] == "write"
+    assert publish_job["permissions"]["contents"] == "write"
+    uses_list = [s.get("uses") for s in publish_job["steps"]]
+    assert "pypa/gh-action-pypi-publish@release/v1" in uses_list
+    assert "softprops/action-gh-release@v2" in uses_list
+
+    for tpl_name in ("bug_report.yml", "adapter_request.yml", "enterprise_setup.yml"):
+        tpl = yaml.safe_load((REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / tpl_name).read_text(encoding="utf-8"))
+        assert tpl["name"]
+        assert tpl["description"]
+        assert isinstance(tpl["body"], list) and len(tpl["body"]) >= 2

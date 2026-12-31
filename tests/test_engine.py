@@ -271,3 +271,120 @@ def test_registry_and_reporters():
     assert md.endswith("\n")
     json_out = render_json(report)
     assert '"schema_version": "1.0"' in json_out
+
+
+def test_golden_baseline_drift_pass_fail_and_sequence():
+    policy = PolicyConfig(
+        regression=RegressionRule(
+            max_pass_rate_drop=0.0,
+            fail_on_new_failures=True,
+            max_token_drift_pct=20.0,
+            max_latency_drift_pct=25.0,
+            max_tool_call_drift_pct=50.0,
+            fail_on_sequence_drift=True,
+        )
+    )
+    golden_traces = [
+        TraceRecord(
+            trace_id="g1",
+            tool_calls=[ToolCall(name="fetch_order"), ToolCall(name="refund_order")],
+            tokens_total=100,
+            latency_ms=200.0,
+        )
+    ]
+    baseline = run_evaluation(golden_traces, policy)
+    assert baseline.passed is True
+    assert baseline.total_tokens == 100
+    assert baseline.total_latency_ms == pytest.approx(200.0)
+    assert baseline.total_tool_calls == 2
+    assert baseline.tool_sequence_signature
+
+    # Within thresholds -> PASS
+    ok_traces = [
+        TraceRecord(
+            trace_id="g1",
+            tool_calls=[ToolCall(name="fetch_order"), ToolCall(name="refund_order")],
+            tokens_total=120,  # +20.0% exact boundary
+            latency_ms=250.0,  # +25.0% exact boundary
+        )
+    ]
+    ok_report = run_evaluation(ok_traces, policy, baseline=baseline)
+    assert ok_report.passed is True
+    assert ok_report.regression_failures == []
+    assert len(ok_report.drift_metrics) == 3
+
+    # Regressed tokens, latency, tool calls, and sequence -> FAIL
+    bad_traces = [
+        TraceRecord(
+            trace_id="g1",
+            tool_calls=[
+                ToolCall(name="refund_order"),
+                ToolCall(name="fetch_order"),
+                ToolCall(name="extra_step"),
+                ToolCall(name="extra_step_2"),
+            ],
+            tokens_total=150,  # +50%
+            latency_ms=400.0,  # +100%
+        )
+    ]
+    bad_report = run_evaluation(bad_traces, policy, baseline=baseline)
+    assert bad_report.passed is False
+    joined = "\n".join(bad_report.regression_failures)
+    assert "Total tokens drifted" in joined
+    assert "Total latency (ms) drifted" in joined
+    assert "Total tool calls drifted" in joined
+    assert "Tool sequence signature drifted" in joined
+
+    md = render_markdown(bad_report)
+    assert "### Baseline Drift" in md
+    assert "| `tokens` |" in md
+    assert "FAIL" in md
+
+
+def test_golden_baseline_zero_values_and_legacy_baseline_compat():
+    policy = PolicyConfig(
+        regression=RegressionRule(
+            max_token_drift_pct=10.0,
+            max_latency_drift_pct=10.0,
+            max_tool_call_drift_pct=10.0,
+        )
+    )
+    zero_base = run_evaluation([TraceRecord(trace_id="z1", tokens_total=0, latency_ms=0.0)], policy)
+    # 0 -> 0 must not divide by zero or regress
+    same_zero = run_evaluation([TraceRecord(trace_id="z1", tokens_total=0, latency_ms=0.0)], policy, baseline=zero_base)
+    assert same_zero.passed is True
+    assert all(m.delta_pct == 0.0 and not m.regressed for m in same_zero.drift_metrics)
+
+    # 0 -> >0 must not divide by zero and must flag regression
+    grown = run_evaluation(
+        [TraceRecord(trace_id="z1", tool_calls=[ToolCall(name="ping")], tokens_total=50, latency_ms=10.0)],
+        policy,
+        baseline=zero_base,
+    )
+    assert grown.passed is False
+    assert all(m.delta_pct is None and m.regressed for m in grown.drift_metrics)
+    assert "(baseline 0)" in render_markdown(grown)
+
+    # Legacy v0.2.0 baseline JSON without drift fields must skip drift checks cleanly
+    legacy = Report(
+        passed=True,
+        total_traces=1,
+        passed_traces=1,
+        failed_traces=0,
+        pass_rate=1.0,
+        results=[TraceResult(trace_id="z1", passed=True)],
+    )
+    compat = run_evaluation(
+        [TraceRecord(trace_id="z1", tokens_total=500, latency_ms=100.0)],
+        policy,
+        baseline=legacy,
+    )
+    assert compat.passed is True
+    assert compat.drift_metrics == []
+
+
+def test_render_json_deterministic_sorted_keys():
+    report = run_evaluation([TraceRecord(trace_id="a1", tokens_total=10)], PolicyConfig())
+    js = render_json(report, indent=2)
+    keys = [line.split('"')[1] for line in js.splitlines() if line.startswith('  "')]
+    assert keys == sorted(keys)

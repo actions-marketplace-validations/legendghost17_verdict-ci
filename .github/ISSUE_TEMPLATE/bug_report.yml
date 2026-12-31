@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug in the VERDICT CLI, policy engine, adapters, or GitHub Action
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and the expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Include the command run, minimal redacted traces/policy, and exit code.
+      placeholder: |
+        verdict check --traces traces.jsonl --policy verdict.yaml
+        # Expected: exit 0
+        # Actual: exit 2 (...)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: verdict-ci & Python version
+      placeholder: verdict-ci 0.3.0, Python 3.11, Windows/Linux/macOS
+    validations:
+      required: true
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Confirmations
+      options:
+        - label: I have redacted any API keys, tokens, emails, or customer PII from sample logs.
+          required: true

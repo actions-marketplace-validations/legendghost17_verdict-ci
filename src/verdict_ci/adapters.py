@@ -8,8 +8,8 @@ from typing import Any, Literal
 
 from verdict_ci.models import ToolCall, TraceRecord
 
-TraceFormat = Literal["auto", "mcp", "openai", "langgraph"]
-SUPPORTED_FORMATS: tuple[str, ...] = ("auto", "mcp", "openai", "langgraph")
+TraceFormat = Literal["auto", "mcp", "openai", "langgraph", "anthropic", "otel"]
+SUPPORTED_FORMATS: tuple[str, ...] = ("auto", "mcp", "openai", "langgraph", "anthropic", "otel")
 
 
 @dataclass
@@ -75,8 +75,11 @@ def _extract_tokens(raw: dict[str, Any]) -> int:
         return _safe_int(raw.get("tokens_total"))
     for key in ("usage", "token_usage"):
         usage = raw.get(key)
-        if isinstance(usage, dict) and usage.get("total_tokens") is not None:
-            return _safe_int(usage.get("total_tokens"))
+        if isinstance(usage, dict):
+            if usage.get("total_tokens") is not None:
+                return _safe_int(usage.get("total_tokens"))
+            if usage.get("input_tokens") is not None or usage.get("output_tokens") is not None:
+                return _safe_int(usage.get("input_tokens")) + _safe_int(usage.get("output_tokens"))
     return 0
 
 
@@ -129,6 +132,70 @@ def _is_langgraph_tool_end(raw: dict[str, Any]) -> bool:
     return raw.get("event") == "on_tool_end" and raw.get("run_id") is not None
 
 
+def _is_anthropic_tool_result(raw: dict[str, Any]) -> bool:
+    return raw.get("type") == "tool_result" and raw.get("tool_use_id") is not None
+
+
+def _has_anthropic_blocks(items: Any) -> bool:
+    if not isinstance(items, list):
+        return False
+    for item in items:
+        if isinstance(item, dict) and item.get("type") in {"tool_use", "tool_result"}:
+            return True
+    return False
+
+
+def _decode_otlp_value(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    if "stringValue" in value:
+        return value["stringValue"]
+    if "intValue" in value:
+        return _safe_int(value["intValue"])
+    if "doubleValue" in value:
+        try:
+            return float(value["doubleValue"])
+        except (TypeError, ValueError):
+            return value["doubleValue"]
+    if "boolValue" in value:
+        return bool(value["boolValue"])
+    if "bytesValue" in value:
+        return value["bytesValue"]
+    if "arrayValue" in value and isinstance(value["arrayValue"], dict):
+        vals = value["arrayValue"].get("values") or []
+        return [_decode_otlp_value(v) for v in vals]
+    if "kvlistValue" in value and isinstance(value["kvlistValue"], dict):
+        return _parse_otel_attributes(value["kvlistValue"].get("values") or [])
+    return value
+
+
+def _parse_otel_attributes(attrs: Any) -> dict[str, Any]:
+    if isinstance(attrs, dict):
+        return dict(attrs)
+    parsed: dict[str, Any] = {}
+    if isinstance(attrs, list):
+        for entry in attrs:
+            if isinstance(entry, dict) and "key" in entry:
+                parsed[str(entry["key"])] = _decode_otlp_value(entry.get("value"))
+    return parsed
+
+
+def _is_otel_record(raw: dict[str, Any]) -> bool:
+    if any(k in raw for k in ("resourceSpans", "scopeSpans", "spans", "spanId", "startTimeUnixNano", "endTimeUnixNano")):
+        return True
+    attrs = raw.get("attributes")
+    if attrs is not None:
+        parsed = _parse_otel_attributes(attrs)
+        if any(
+            k.startswith("gen_ai.")
+            or k.startswith("llm.")
+            or k in {"tool.name", "tool.arguments", "tool.input", "tool.output", "tool.result"}
+            for k in parsed
+        ):
+            return True
+    return False
+
+
 def _is_verdict_v1(raw: dict[str, Any]) -> bool:
     if raw.get("schema_version") != "1.0" or not isinstance(raw.get("tool_calls"), list):
         return False
@@ -140,7 +207,7 @@ def _is_verdict_v1(raw: dict[str, Any]) -> bool:
     return True
 
 
-def detect_format(raw: dict[str, Any]) -> Literal["verdict", "mcp", "openai", "langgraph"]:
+def detect_format(raw: dict[str, Any]) -> Literal["verdict", "mcp", "openai", "langgraph", "anthropic", "otel"]:
     """Auto-detect the trace format of a single JSON record."""
     if _is_verdict_v1(raw):
         return "verdict"
@@ -158,6 +225,20 @@ def detect_format(raw: dict[str, Any]) -> Literal["verdict", "mcp", "openai", "l
             return "mcp"
         if any(isinstance(item, dict) and ("function" in item or "function_call" in item) for item in events):
             return "openai"
+
+    if _is_otel_record(raw):
+        return "otel"
+
+    if (
+        raw.get("type") in {"tool_use", "tool_result"}
+        or raw.get("stop_reason") == "tool_use"
+        or _has_anthropic_blocks(raw.get("content"))
+        or (
+            isinstance(raw.get("messages"), list)
+            and any(isinstance(m, dict) and _has_anthropic_blocks(m.get("content")) for m in raw["messages"])
+        )
+    ):
+        return "anthropic"
 
     if (
         any(k in raw for k in ("nodes", "steps", "updates", "langgraph_node", "thread_id", "checkpoint_id", "node"))
@@ -617,6 +698,210 @@ def _normalize_langgraph(raw: dict[str, Any], fallback_id: str) -> TraceRecord:
     )
 
 
+def _normalize_anthropic(raw: dict[str, Any], fallback_id: str) -> TraceRecord:
+    trace_id = str(raw.get("trace_id") or raw.get("id") or fallback_id)
+    prompt = str(raw.get("prompt") or raw.get("input") or "")
+    final_output = _extract_content_text(raw.get("final_output") or "")
+    calls: list[ToolCall] = []
+    pending_by_id: dict[str, deque[Any]] = defaultdict(deque)
+    pending_by_name: dict[str, deque[Any]] = defaultdict(deque)
+
+    def handle_block(block: dict[str, Any], role: str | None = None) -> None:
+        nonlocal prompt, final_output
+        btype = block.get("type")
+        if btype == "tool_use":
+            cid = block.get("id") or block.get("tool_use_id")
+            calls.append(
+                ToolCall(
+                    name=_normalize_tool_name(block.get("name")),
+                    arguments=_parse_arguments(block.get("input", block.get("arguments"))),
+                    call_id=str(cid) if cid is not None else None,
+                )
+            )
+        elif btype == "tool_result":
+            cid = block.get("tool_use_id") or block.get("id")
+            content = block.get("content", block.get("result"))
+            if block.get("is_error"):
+                result_val: Any = {"error": content, "is_error": True}
+            else:
+                result_val = content
+            _attach_or_queue_result(
+                calls,
+                pending_by_id,
+                pending_by_name,
+                str(cid) if cid is not None else None,
+                block.get("name"),
+                result_val,
+            )
+        elif btype == "text" and isinstance(block.get("text"), str):
+            if role == "user" and not prompt:
+                prompt = block["text"]
+            elif role in (None, "assistant") and block["text"]:
+                final_output = block["text"]
+
+    if isinstance(raw.get("messages"), list):
+        for msg in raw["messages"]:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            content = msg.get("content")
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, dict):
+                        handle_block(block, role=role)
+            elif isinstance(content, str):
+                if role == "user" and not prompt:
+                    prompt = content
+                elif role == "assistant" and content:
+                    final_output = content
+
+    if isinstance(raw.get("content"), list):
+        role = raw.get("role")
+        for block in raw["content"]:
+            if isinstance(block, dict):
+                handle_block(block, role=role)
+    elif raw.get("type") in {"tool_use", "tool_result"}:
+        handle_block(raw, role=raw.get("role"))
+
+    _flush_pending_results(calls, pending_by_id, pending_by_name)
+
+    return TraceRecord(
+        trace_id=trace_id,
+        prompt=prompt,
+        final_output=final_output,
+        tool_calls=calls,
+        tokens_total=_extract_tokens(raw),
+        latency_ms=_extract_latency(raw),
+        metadata=dict(raw.get("metadata") or {}) if isinstance(raw.get("metadata"), dict) else {},
+    )
+
+
+def _span_duration_ms(span: dict[str, Any]) -> float | None:
+    if span.get("duration_ms") is not None:
+        return _safe_float(span["duration_ms"])
+    start_ns = span.get("startTimeUnixNano")
+    end_ns = span.get("endTimeUnixNano")
+    if start_ns is not None and end_ns is not None:
+        try:
+            diff = int(end_ns) - int(start_ns)
+            if diff >= 0:
+                return diff / 1_000_000.0
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _collect_otel_spans(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    spans: list[dict[str, Any]] = []
+    if isinstance(raw.get("resourceSpans"), list):
+        for rs in raw["resourceSpans"]:
+            if not isinstance(rs, dict):
+                continue
+            for ss in rs.get("scopeSpans", []) or []:
+                if isinstance(ss, dict):
+                    for sp in ss.get("spans", []) or []:
+                        if isinstance(sp, dict):
+                            spans.append(sp)
+    elif isinstance(raw.get("scopeSpans"), list):
+        for ss in raw["scopeSpans"]:
+            if isinstance(ss, dict):
+                for sp in ss.get("spans", []) or []:
+                    if isinstance(sp, dict):
+                        spans.append(sp)
+    elif isinstance(raw.get("spans"), list):
+        for sp in raw["spans"]:
+            if isinstance(sp, dict):
+                spans.append(sp)
+    else:
+        spans.append(raw)
+    return spans
+
+
+def _normalize_otel(raw: dict[str, Any], fallback_id: str) -> TraceRecord:
+    spans = _collect_otel_spans(raw)
+    trace_id = str(raw.get("trace_id") or raw.get("traceId") or "")
+    prompt = str(raw.get("prompt") or "")
+    final_output = _extract_content_text(raw.get("final_output") or raw.get("output") or "")
+    calls: list[ToolCall] = []
+    total_tokens = _extract_tokens(raw)
+    total_latency_ms = _extract_latency(raw)
+    span_tokens_sum = 0
+    span_latency_sum = 0.0
+
+    for sp in spans:
+        if not trace_id and (sp.get("traceId") or sp.get("trace_id")):
+            trace_id = str(sp.get("traceId") or sp.get("trace_id"))
+        attrs = _parse_otel_attributes(sp.get("attributes"))
+
+        if not prompt:
+            p = attrs.get("gen_ai.prompt") or attrs.get("prompt")
+            if p is not None:
+                prompt = str(p)
+        if not final_output:
+            comp = attrs.get("gen_ai.completion") or attrs.get("gen_ai.response.text") or attrs.get("final_output")
+            if comp is not None:
+                final_output = str(comp)
+
+        if attrs.get("gen_ai.usage.total_tokens") is not None:
+            span_tokens_sum += _safe_int(attrs.get("gen_ai.usage.total_tokens"))
+        elif attrs.get("llm.token_count.total") is not None:
+            span_tokens_sum += _safe_int(attrs.get("llm.token_count.total"))
+        elif attrs.get("gen_ai.usage.input_tokens") is not None or attrs.get("gen_ai.usage.output_tokens") is not None:
+            span_tokens_sum += _safe_int(attrs.get("gen_ai.usage.input_tokens")) + _safe_int(attrs.get("gen_ai.usage.output_tokens"))
+
+        dur_ms = _span_duration_ms(sp)
+        if dur_ms is not None:
+            span_latency_sum += dur_ms
+
+        tool_name = (
+            attrs.get("gen_ai.tool.name")
+            or attrs.get("tool.name")
+            or attrs.get("mcp.tool.name")
+        )
+        has_tool_attrs = tool_name is not None or any(
+            k in attrs for k in ("gen_ai.tool.call.arguments", "tool.arguments", "tool.input", "gen_ai.tool.call.id")
+        )
+        if has_tool_attrs or sp.get("name", "").startswith(("execute_tool", "tool.")):
+            raw_args = (
+                attrs.get("gen_ai.tool.call.arguments")
+                if "gen_ai.tool.call.arguments" in attrs
+                else attrs.get("tool.arguments", attrs.get("tool.input", attrs.get("input")))
+            )
+            result = (
+                attrs.get("gen_ai.tool.call.result")
+                if "gen_ai.tool.call.result" in attrs
+                else attrs.get("tool.result", attrs.get("tool.output"))
+            )
+            call_id = attrs.get("gen_ai.tool.call.id") or attrs.get("tool.call.id") or sp.get("spanId")
+            inferred_name = tool_name
+            if not inferred_name and isinstance(sp.get("name"), str) and sp["name"].startswith("execute_tool "):
+                inferred_name = sp["name"].split(" ", 1)[1].strip()
+            calls.append(
+                ToolCall(
+                    name=_normalize_tool_name(inferred_name),
+                    arguments=_parse_arguments(raw_args),
+                    result=result,
+                    duration_ms=dur_ms,
+                    call_id=str(call_id) if call_id is not None else None,
+                )
+            )
+
+    if total_tokens == 0 and span_tokens_sum > 0:
+        total_tokens = span_tokens_sum
+    if total_latency_ms == 0.0 and span_latency_sum > 0.0:
+        total_latency_ms = span_latency_sum
+
+    return TraceRecord(
+        trace_id=trace_id or fallback_id,
+        prompt=prompt,
+        final_output=final_output,
+        tool_calls=calls,
+        tokens_total=total_tokens,
+        latency_ms=total_latency_ms,
+        metadata=dict(raw.get("metadata") or {}) if isinstance(raw.get("metadata"), dict) else {},
+    )
+
+
 def _normalize_effective(raw: dict[str, Any], fallback_id: str, effective: str) -> TraceRecord:
     if effective == "verdict":
         return _normalize_verdict_v1(raw, fallback_id)
@@ -624,6 +909,10 @@ def _normalize_effective(raw: dict[str, Any], fallback_id: str, effective: str) 
         return _normalize_mcp(raw, fallback_id)
     if effective == "openai":
         return _normalize_openai(raw, fallback_id)
+    if effective == "anthropic":
+        return _normalize_anthropic(raw, fallback_id)
+    if effective == "otel":
+        return _normalize_otel(raw, fallback_id)
     return _normalize_langgraph(raw, fallback_id)
 
 
@@ -704,6 +993,12 @@ def convert_jsonl_with_report(
             data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
             result_val = data.get("output", raw.get("output", raw.get("result")))
             pending_langgraph_runs[(group_key, str(raw["run_id"]))].append(result_val)
+            continue
+
+        if row_fmt == "anthropic" and _is_anthropic_tool_result(raw):
+            content = raw.get("content", raw.get("result"))
+            result_val = {"error": content, "is_error": True} if raw.get("is_error") else content
+            pending_tool_outputs[(group_key, str(raw["tool_use_id"]))].append(result_val)
             continue
 
         records_to_normalize.append((idx, raw, row_fmt))

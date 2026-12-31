@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "verdict-ci"
-version = "0.2.0"
+version = "0.3.0"
 description = "Deterministic CI/PR regression gate for AI agent tool calls and MCP servers"
 readme = "README.md"
 license = { text = "MIT" }

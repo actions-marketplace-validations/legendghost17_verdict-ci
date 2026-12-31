@@ -1,0 +1,35 @@
+name: Trace Adapter Request
+description: Request a new `verdict ingest` adapter (e.g. CrewAI, LlamaIndex, PydanticAI, AutoGen, custom)
+labels: ["adapter", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share a **redacted** sample record so we can add native `verdict ingest --format ...` support with full test coverage.
+  - type: input
+    id: framework
+    attributes:
+      label: Framework or trace format
+      placeholder: CrewAI / LlamaIndex / PydanticAI / AutoGen / AWS Bedrock / custom
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Redacted sample JSON/JSONL log
+      description: Include 1–3 lines showing a tool call, arguments, tool result, and optional token/latency fields.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Edge cases or requirements
+      description: Out-of-order responses, streaming chunks, error shapes, nested metadata, etc.
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Safety check
+      options:
+        - label: All secrets, tokens, emails, and customer PII have been removed from the sample.
+          required: true

@@ -249,3 +249,126 @@ def test_empty_file_writes_empty_output(tmp_path: Path):
     res = convert_jsonl_with_report(src, dst)
     assert res.records_written == 0
     assert dst.read_text(encoding="utf-8") == ""
+
+
+def test_anthropic_messages_blocks_and_out_of_order_tool_result(tmp_path: Path):
+    raw = {
+        "id": "msg_01",
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 120, "output_tokens": 80},
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Fetch order 99"}]},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": "permission denied",
+                        "is_error": True,
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "fetch_order", "input": {"order_id": "99"}},
+                    {"type": "text", "text": "Unable to fetch order."},
+                ],
+            },
+        ],
+    }
+    assert detect_format(raw) == "anthropic"
+    rec = normalize_record(raw, fallback_id="fb", fmt="auto")
+    assert rec.trace_id == "msg_01"
+    assert rec.prompt == "Fetch order 99"
+    assert rec.final_output == "Unable to fetch order."
+    assert rec.tokens_total == 200
+    assert len(rec.tool_calls) == 1
+    assert rec.tool_calls[0].name == "fetch_order"
+    assert rec.tool_calls[0].arguments == {"order_id": "99"}
+    assert rec.tool_calls[0].result == {"error": "permission denied", "is_error": True}
+
+    # Standalone JSONL out-of-order tool_result / tool_use
+    src = tmp_path / "anth.jsonl"
+    dst = tmp_path / "anth_out.jsonl"
+    src.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "tool_result", "tool_use_id": "tu_9", "content": {"ok": True}}),
+                json.dumps({"type": "tool_use", "id": "tu_9", "name": "ping", "input": {"x": 1}}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert convert_jsonl(src, dst, fmt="anthropic") == 1
+    out = load_traces(dst)
+    assert out[0].tool_calls[0].name == "ping"
+    assert out[0].tool_calls[0].result == {"ok": True}
+
+
+def test_otel_otlp_envelope_and_flat_span():
+    otlp = {
+        "resourceSpans": [
+            {
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+                                "spanId": "00f067aa0ba902b7",
+                                "name": "execute_tool refund_order",
+                                "startTimeUnixNano": "1000000000",
+                                "endTimeUnixNano": "1250000000",
+                                "attributes": [
+                                    {"key": "gen_ai.tool.name", "value": {"stringValue": "refund_order"}},
+                                    {"key": "gen_ai.tool.call.id", "value": {"stringValue": "call_otel_1"}},
+                                    {
+                                        "key": "gen_ai.tool.call.arguments",
+                                        "value": {"stringValue": '{"order_id":"123","amount":25}'},
+                                    },
+                                    {"key": "gen_ai.tool.call.result", "value": {"stringValue": "refunded"}},
+                                    {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "150"}},
+                                    {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "50"}},
+                                    {"key": "gen_ai.prompt", "value": {"stringValue": "Refund 123"}},
+                                    {"key": "gen_ai.completion", "value": {"stringValue": "Done."}},
+                                ],
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+    assert detect_format(otlp) == "otel"
+    rec = normalize_record(otlp, fallback_id="fb", fmt="auto")
+    assert rec.trace_id == "4bf92f3577b34da6a3ce929d0e0e4736"
+    assert rec.prompt == "Refund 123"
+    assert rec.final_output == "Done."
+    assert rec.tokens_total == 200
+    assert rec.latency_ms == pytest.approx(250.0)
+    assert len(rec.tool_calls) == 1
+    assert rec.tool_calls[0].name == "refund_order"
+    assert rec.tool_calls[0].call_id == "call_otel_1"
+    assert rec.tool_calls[0].arguments == {"order_id": "123", "amount": 25}
+    assert rec.tool_calls[0].result == "refunded"
+
+    flat = {
+        "trace_id": "otel-flat",
+        "spanId": "sp-1",
+        "name": "tool.fetch_order",
+        "duration_ms": 42.5,
+        "attributes": {
+            "tool.name": "fetch_order",
+            "tool.input": {"order_id": "123"},
+            "tool.output": {"status": "paid"},
+            "llm.token_count.total": 90,
+        },
+    }
+    assert detect_format(flat) == "otel"
+    rec2 = normalize_record(flat, fallback_id="fb", fmt="otel")
+    assert rec2.tokens_total == 90
+    assert rec2.latency_ms == pytest.approx(42.5)
+    assert rec2.tool_calls[0].name == "fetch_order"
+    assert rec2.tool_calls[0].arguments == {"order_id": "123"}
+    assert rec2.tool_calls[0].result == {"status": "paid"}

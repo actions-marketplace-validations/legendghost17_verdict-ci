@@ -1,0 +1,45 @@
+name: Enterprise Setup / Custom Policy Inquiry
+description: Request fixed-scope CI gate setup, custom compliance policies, or priority support
+labels: ["commercial", "support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Interested in a fixed-scope VERDICT CI setup, custom MCP/agent security & compliance policies, or priority support? Share your context below (avoid posting confidential details).
+  - type: dropdown
+    id: scope
+    attributes:
+      label: What do you need help with?
+      multiple: true
+      options:
+        - Fixed-scope CI/PR gate setup (GitHub Actions / GitLab CI)
+        - Custom tool schemas & compliance/PII leak policies
+        - Custom trace adapter development
+        - Golden baseline & drift regression tuning
+        - Priority ongoing support
+    validations:
+      required: true
+  - type: input
+    id: stack
+    attributes:
+      label: Agent stack & CI host
+      placeholder: e.g., MCP + LangGraph + Anthropic on GitHub Actions
+    validations:
+      required: true
+  - type: input
+    id: team_size
+    attributes:
+      label: Team size / repo count
+      placeholder: e.g., 8 engineers, 3 agent repos
+  - type: textarea
+    id: goals
+    attributes:
+      label: Goals & timeline
+      description: What regressions or compliance risks do you want blocked before merge?
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: Preferred contact (optional)
+      description: Email, Discord, LinkedIn, or mention if you prefer discussing here/privately.
