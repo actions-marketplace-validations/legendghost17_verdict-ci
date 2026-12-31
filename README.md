@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: legendghost17/verdict-ci@v0.2.0
+      - uses: legendghost17/verdict-ci@v0.3.0
         with:
           traces: examples/clean_traces.jsonl
           policy: verdict.yaml

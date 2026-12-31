@@ -1,6 +1,6 @@
 # VERDICT Launch Distribution Kit
 
-Ready-to-paste posts built from real `verdict-ci` v0.2.0 CLI output and GitHub Action behavior. Update the version tag (`v0.2.0` -> `v0.3.0`) after tagging the next release.
+Ready-to-paste posts built from real `verdict-ci` v0.3.0 CLI output and GitHub Action behavior.
 
 ---
 
@@ -67,7 +67,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
-  - uses: legendghost17/verdict-ci@v0.2.0
+  - uses: legendghost17/verdict-ci@v0.3.0
     with:
       traces: examples/clean_traces.jsonl
       policy: verdict.yaml
@@ -147,7 +147,7 @@ pip install verdict-ci
 verdict check --traces examples/clean_traces.jsonl --policy verdict.yaml
 ```
 
-Or drop `legendghost17/verdict-ci@v0.2.0` into `.github/workflows/verdict.yml` with `contents: read` and `pull-requests: write` to get a sticky PR comment on every pull request.
+Or drop `legendghost17/verdict-ci@v0.3.0` into `.github/workflows/verdict.yml` with `contents: read` and `pull-requests: write` to get a sticky PR comment on every pull request.
 
 ### How to help shape the roadmap
 - **Need a trace adapter** (CrewAI, LlamaIndex, PydanticAI, AutoGen, custom)? Open a [Trace Adapter Request](https://github.com/legendghost17/verdict-ci/issues/new?template=adapter_request.yml) with 1–3 redacted lines.
